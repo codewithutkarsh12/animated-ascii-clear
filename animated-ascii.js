@@ -26,7 +26,8 @@
   const ctx = canvas.getContext("2d");
 
   let settings = window.PORTRAIT_SETTINGS || {};
-  let theme = localStorage.getItem("ascii-theme") || "dark"; // "dark" | "paper"
+  let theme = "dark";
+  try { theme = localStorage.getItem("ascii-theme") || "dark"; } catch (_) {} // "dark" | "paper"
   let image = null;
   let cells = [];        // every visible character of the portrait
   let grid = [];         // grid[row][col] -> cell or null
@@ -407,7 +408,7 @@
     const intro = easeOut(t / (REVEAL_SECONDS + 1.6));
     const fx = offsetX + face.x * cols * cellW;
     const fy = offsetY + (eyeY + (face.y - eyeY) * intro) * rows * cellH;
-    const zoom = (1 + (1 - intro) * 0.9 * motion) *
+    const zoom = Number(document.getElementById("zoom").value) * (1 + (1 - intro) * 0.9 * motion) *
                  (1 + motion * 0.05 * smooth(REVEAL_SECONDS, REVEAL_SECONDS + 5, t) * (0.5 - 0.5 * Math.cos(t * 0.14)));
     const driftX = Math.sin(t * 0.21) * 8 * motion, driftY = Math.cos(t * 0.17) * 5 * motion;
     const breathe = Math.sin(t * 1.25) * motion;  // ~12 breaths a minute
@@ -651,15 +652,22 @@
   }
 
   // ---------- Loading photos ----------
-  function load(src, newSettings) {
+  let loadSequence = 0;
+  function load(src, newSettings, sequence = loadSequence) {
     const img = new Image();
     img.onload = () => {
+      if (sequence !== loadSequence) return;
+      if (img.naturalWidth * img.naturalHeight > 40000000) { showToast("Image is too large. Please use one under 40 megapixels."); return; }
       image = img;
+      calib = null;
+      document.getElementById("zoom").value = "1";
+      if (welcome) welcome.hidden = true;
+      showToast("Photo ready. Tap <b>Set eyes</b> to add blinking and eye tracking.");
       if (newSettings) settings = newSettings;
       startTime = performance.now();
       build();
     };
-    img.onerror = () => showToast("Unable to open this image. Try a JPG, PNG or WebP file.");
+    img.onerror = () => { if (sequence === loadSequence) showToast("Unable to open this image. Try a JPG, PNG or WebP file."); };
     img.src = src;
   }
 
@@ -672,22 +680,21 @@
   function loadFile(file) {
     if (!file || !file.type.startsWith("image/")) { showToast("Please choose an image file."); return; }
     if (file.size > 15 * 1024 * 1024) { showToast("Please choose an image smaller than 15 MB."); return; }
+    const sequence = ++loadSequence;
     const reader = new FileReader();
     reader.onload = () => {
+      if (sequence !== loadSequence) return;
       // A new photo: keep the wind/clothing defaults, but eyes and hand are unknown until set up.
       const base = window.PORTRAIT_SETTINGS || {};
-      load(reader.result, { face: base.face || { x: 0.5, y: 0.42, w: 0.18, h: 0.28 }, wind: base.wind });
-      if (welcome) welcome.hidden = true;
-      showToast("Photo loaded. Tap <b>Set eyes</b> and then tap your eyes and chin to switch on blinking and eye-tracking.");
-      setTimeout(() => { if (!calib) showToast(""); }, 8000);
+      load(reader.result, { face: base.face || { x: 0.5, y: 0.42, w: 0.18, h: 0.28 }, wind: base.wind }, sequence);
     };
-    reader.onerror = () => showToast("Could not read this file. Please try again.");
+    reader.onerror = () => { if (sequence === loadSequence) showToast("Could not read this file. Please try again."); };
     reader.readAsDataURL(file);
   }
   window.addEventListener("dragover", (e) => e.preventDefault());
   window.addEventListener("drop", (e) => { e.preventDefault(); loadFile(e.dataTransfer.files[0]); });
   const picker = document.getElementById("picker");
-  if (picker) picker.addEventListener("change", () => loadFile(picker.files[0]));
+  if (picker) picker.addEventListener("change", () => { loadFile(picker.files[0]); picker.value = ""; });
 
   // ---------- Set-up mode (press C): click left eye, right eye, chin ----------
   let calib = null;
@@ -695,18 +702,25 @@
                        "the centre of the eye on the <b>right</b> of the screen",
                        "the <b>bottom of the chin</b>"];
   function startCalib() {
-    if (!image) return;
+    if (!image) { showToast("Choose a photo first."); return; }
     calib = { pts: [] };
     startTime = performance.now() - 60000;   // skip the intro so the camera stands still
     showToast(`Set-up 1/3: click ${CALIB_STEPS[0]}. <i>(Esc to cancel)</i>`);
   }
   function calibClick(x, y) {
     // The camera is still during set-up, so screen → photo is a simple mapping.
-    calib.pts.push([(x - offsetX) / (cols * cellW), (y - offsetY) / (rows * cellH)]);
+    const z = Number(document.getElementById("zoom").value);
+    const face = settings.face || { x: 0.5, y: 0.35 };
+    const fx = offsetX + face.x * cols * cellW, fy = offsetY + face.y * rows * cellH;
+    const px = (fx + (x - fx) / z - offsetX) / (cols * cellW);
+    const py = (fy + (y - fy) / z - offsetY) / (rows * cellH);
+    if (px < 0 || px > 1 || py < 0 || py > 1) { showToast("Tap on the photo to set the eyes and chin."); return; }
+    calib.pts.push([px, py]);
     const n = calib.pts.length;
     if (n < 3) { showToast(`Set-up ${n + 1}/3: click ${CALIB_STEPS[n]}.`); return; }
     const [[lx, ly], [rx, ry], [, chinY]] = calib.pts;
     const dx = Math.abs(rx - lx), eyeY = (ly + ry) / 2, aspect = image.width / image.height;
+    if (dx < 0.03 || chinY <= eyeY) { calib = null; showToast("Eye positions or chin are invalid. Tap Set eyes and try again."); return; }
     const r3 = (v) => Math.round(v * 1000) / 1000;
     const ew = r3(dx * 0.45), eh = r3(dx * 0.45 * aspect * 0.42);
     const eyesSet = [{ x: r3(lx), y: r3(ly), w: ew, h: eh }, { x: r3(rx), y: r3(ry), w: ew, h: eh }];
@@ -740,8 +754,9 @@
   });
   window.addEventListener("keydown", (e) => {
     const k = e.key.toLowerCase();
-    if (k === "t") { theme = theme === "dark" ? "paper" : "dark"; localStorage.setItem("ascii-theme", theme); applyTheme(); }
+    if (k === "t") { theme = theme === "dark" ? "paper" : "dark"; try { localStorage.setItem("ascii-theme", theme); } catch (_) {} applyTheme(); }
     if (k === "s") {   // save the current frame
+      if (!image) { showToast("Choose a photo before saving."); return; }
       const dpr = canvas.width / window.innerWidth;
       const out = document.createElement("canvas");
       out.width = Math.round(stage.w * dpr); out.height = Math.round(stage.h * dpr);
