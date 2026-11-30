@@ -18,16 +18,24 @@
   const SCRAMBLE = "!<>-_\\/[]{}=+*^?#%@$&01";
   const FONT = "'Courier New', ui-monospace, Menlo, monospace";
   const CHAR_ASPECT = 0.6;             // monospace glyph width ÷ height
-  const CHAR_SIZE = 6.5;               // character height in px: smaller = more detail
+  const CHAR_SIZE = 5;               // character height in px: smaller = more detail
   const REVEAL_SECONDS = 3.4;
-  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
+  let reduceMotion = motionPreference.matches;
+  motionPreference.addEventListener("change", e => { reduceMotion = e.matches; });
 
   const canvas = document.getElementById("portrait");
   const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    const message = document.getElementById("toast");
+    message.textContent = "Canvas is unavailable. Try a current browser with graphics enabled.";
+    message.hidden = false;
+    return;
+  }
 
   let settings = window.PORTRAIT_SETTINGS || {};
   let theme = "dark";
-  try { theme = localStorage.getItem("ascii-theme") || "dark"; } catch (_) {} // "dark" | "paper"
+  try { theme = localStorage.getItem("ascii-theme") === "paper" ? "paper" : "dark"; } catch (_) {} // "dark" | "paper"
   let image = null;
   let cells = [];        // every visible character of the portrait
   let grid = [];         // grid[row][col] -> cell or null
@@ -37,8 +45,17 @@
   let bg = { cols: 0, rows: 0, w: 0, h: 0, skip: null };
   let mouseRadius = 180;
   let grain = null;
-  let startTime = performance.now();
   let debug = false;
+  let paused = false, elapsed = 0, lastNow = null;
+  let camera = { fx: 0, fy: 0, zoom: 1, dx: 0, dy: 0 };
+  const pan = { x: 0, y: 0 };
+  let dragging = null;
+  const control = id => document.getElementById(id);
+  const value = id => Number(control(id).value);
+  const toPhoto = (x, y) => [
+    (camera.fx + (x - camera.fx - camera.dx) / camera.zoom - offsetX) / (cols * cellW),
+    (camera.fy + (y - camera.fy - camera.dy) / camera.zoom - offsetY) / (rows * cellH)
+  ];
 
   // Mouse: raw position, a smoothed position that glides after it, and a 0..1
   // "presence" that fades in and out so the effect never pops.
@@ -78,17 +95,22 @@
     stage = { x: 0, y: 0, w: W, h: H };
     if (!image) return;
 
-    // The scene fills the whole window: no bars or frame, the backdrop runs edge to edge.
-    stage = { x: 0, y: 0, w: W, h: H };
-
-    // Portrait fills the frame height and runs off the bottom edge, like a film close-up.
+    // Fit every aspect ratio without cropping; reserve room for the controls.
+    const top = Math.min(control("toolbar").getBoundingClientRect().bottom + 12, H - 40);
+    stage = { x: 12, y: top, w: Math.max(1, W - 24), h: Math.max(1, H - top - 28) };
     const imgAspect = image.width / image.height;
-    const portraitH = W >= H ? stage.h * (imgAspect > 1 ? 1.0 : 1.1) : Math.min(stage.h * 0.9, (stage.w * 0.96) / imgAspect);
-    rows = clamp(Math.round(portraitH / CHAR_SIZE), 50, 190);   // chunky but detailed characters
-    cols = Math.round((rows * imgAspect) / CHAR_ASPECT);
-    cellH = portraitH / rows; cellW = cellH * CHAR_ASPECT;
-    offsetX = stage.x + (stage.w - cols * cellW) / 2;
-    offsetY = W >= H ? stage.y + stage.h * 0.04 : stage.y + (stage.h - rows * cellH) / 2;
+    const portraitH = Math.min(stage.h, stage.w / imgAspect);
+    const portraitW = portraitH * imgAspect;
+    // More samples for a small mobile portrait, with a bounded total cell count.
+    const targetCols = value("detail");
+    cols = Math.max(2, Math.min(Math.round(portraitW / (CHAR_SIZE * CHAR_ASPECT)), targetCols));
+    cols = Math.max(cols, Math.min(targetCols, Math.round(image.width)));
+    rows = clamp(Math.round(cols * CHAR_ASPECT / imgAspect), 2, 500);
+    const limit = Math.min(1, Math.sqrt(55000 / (cols * rows)));
+    cols = Math.max(2, Math.floor(cols * limit)); rows = Math.max(2, Math.floor(rows * limit));
+    cellW = portraitW / cols; cellH = portraitH / rows;
+    offsetX = stage.x + (stage.w - portraitW) / 2;
+    offsetY = stage.y + (stage.h - portraitH) / 2;
     mouseRadius = Math.max(100, stage.h * 0.16);
 
     // Shrink the photo to one pixel per character and read the pixels.
@@ -114,7 +136,7 @@
       const j = (r * cols + c) * 4;
       if (px[j + 3] < 200) return true;
       const sat = Math.max(px[j], px[j + 1], px[j + 2]) - Math.min(px[j], px[j + 1], px[j + 2]);
-      return lumAt(c, r) > 0.8 && sat < 30;
+      return control("remove-bg").checked && lumAt(c, r) > 0.94 && sat < 18;
     };
     const bgMask = new Uint8Array(cols * rows);
     const stack = [];
@@ -153,19 +175,19 @@
       for (let c = 0; c < cols; c++) {
         const i = (r * cols + c) * 4;
         // Skip the background, and trim one cell off its edge to remove halos.
-        if (bgAt(c, r) || bgAt(c - 1, r) || bgAt(c + 1, r) || bgAt(c, r - 1) || bgAt(c, r + 1)) continue;
+        if (bgAt(c, r)) continue;
         const R = px[i], G = px[i + 1], B = px[i + 2];
         // Brightness, with local contrast boosted so hair strands and features pop.
         const base = lumAt(c, r);
         const detail = base - localMean(c, r);
         const inHand = hand && pointInPoly(c / cols, r / rows, hand);
-        const lum = clamp(base + detail * 1.6, 0, 1);
+        const lum = clamp(base + detail * 0.45, 0, 1);
 
         const cell = { c, r, R, G, B, lum };
         // Face oval distance (1 = on the edge). Hair = darker cells outside the face.
         const fd = Math.hypot((c - fcx) / (face.w * cols), (r - fcy) / (face.h * rows));
         const onBody = (settings.body || []).some((poly) => pointInPoly(c / cols, r / rows, poly));
-        cell.hair = fd > 1 && lum < 0.33 && !onBody ? clamp((fd - 1) * 1.4, 0, 1) * smooth(fcy - face.h * rows, rows * 0.7, r) : 0;
+        cell.hair = settings.eyes?.length && fd > 1 && lum < 0.33 && !onBody ? clamp((fd - 1) * 1.4, 0, 1) * smooth(fcy - face.h * rows, rows * 0.7, r) : 0;
         cell.body = r / rows;   // 0 at the top → 1 at the bottom (used for breathing)
         // Reveal from the face outwards, with a little randomness.
         cell.delay = 0.4 + clamp(fd / 3.2, 0, 1) * (REVEAL_SECONDS - 1.2) + hash(c, r) * 0.6;
@@ -202,7 +224,7 @@
     }
 
     // Backdrop grid: bigger, faint characters. Skip spots hidden behind the portrait.
-    bg.h = cellH * 2; bg.w = bg.h * CHAR_ASPECT;
+    bg.h = Math.max(10, cellH * 2); bg.w = bg.h * CHAR_ASPECT;
     bg.cols = Math.ceil(stage.w / bg.w); bg.rows = Math.ceil(stage.h / bg.h);
     bg.skip = new Uint8Array(bg.cols * bg.rows);
     for (let r = 0; r < bg.rows; r++) for (let c = 0; c < bg.cols; c++) {
@@ -211,10 +233,8 @@
       if (grid[gr] && grid[gr][gc]) bg.skip[r * bg.cols + c] = 1;
     }
 
-    // Stretch the tones so the darkest 3% and brightest 3% use the full ramp.
-    const sorted = cells.map((k) => k.lum).sort((a, b) => a - b);
-    const lo = sorted[Math.floor(sorted.length * 0.03)] || 0, hi = sorted[Math.floor(sorted.length * 0.97)] || 1;
-    for (const k of cells) if (!k.hand) k.lum = clamp((k.lum - lo) / (hi - lo || 1), 0, 1);
+    // Preserve global tonal relationships. Aggressive per-photo stretching and
+    // local sharpening flatten faces and exaggerate background texture.
 
     // Feather: how many cells each character is from the background (or the photo's edge).
     // Characters near the edge fade out, so the portrait melts into the backdrop.
@@ -238,7 +258,7 @@
     }
     for (const k of cells) {
       const f = smooth(0, FEATHER, dist[k.r * cols + k.c]);
-      k.fade = 0.5 + 0.5 * f;
+      k.fade = control("remove-bg").checked ? 0.7 + 0.3 * f : 1;
       if (k.hair) {
         const loose = f < 0.9;
         const active = hash(k.strand, 4) > 0.75 || (loose && hash(k.strand, 5) > 0.4);
@@ -246,7 +266,7 @@
       }
     }
 
-    addFlyaways();
+    if (control("remove-bg").checked) addFlyaways();
     applyTheme();
     buildEyes();
   }
@@ -320,19 +340,14 @@
     document.body.dataset.theme = theme;
     for (const cell of cells) {
       const { lum, R, G, B } = cell;
-      // High contrast: shadows thin out, skin and highlights become bright solid glyphs.
-      const n = clamp(((theme === "dark" ? lum : 1 - lum) - 0.04) / 0.92, 0, 1);
-      // Dark hair still gets light strokes; edge characters get lighter so the outline dissolves.
-      const ink = (0.2 + 0.8 * Math.pow(n, 0.85)) * (0.45 + 0.55 * cell.fade);
+      // Retain luminance instead of giving every coloured pixel near-white value.
+      const exposure = value("exposure");
+      const n = clamp(Math.pow(lum, 0.8) * exposure, 0, 1);
+      const ink = theme === "dark" ? n : 1 - n;
       cell.ink = ink;
       cell.ch = cell.wisp || RAMP[clamp(Math.round(ink * (RAMP.length - 1)), 0, RAMP.length - 1)];
-
-      // Colour: the photo's own colour, a little more saturated, at the brightness of the tone.
-      const grey = (R + G + B) / 3, sat = 1.35;
-      let r = grey + (R - grey) * sat, g = grey + (G - grey) * sat, b = grey + (B - grey) * sat;
-      const m = Math.max(r, g, b, 1);
-      const value = theme === "dark" ? 185 + ink * 70 : 110 - ink * 100;
-      r = clamp((r / m) * value, 0, 255) | 0; g = clamp((g / m) * value, 0, 255) | 0; b = clamp((b / m) * value, 0, 255) | 0;
+      const channels = [R, G, B].map(v => clamp(255 * Math.pow(v / 255, 0.72) * exposure, 0, 255));
+      let [r, g, b] = channels.map(v => Math.round(theme === "dark" ? v : v * 0.65));
       cell.color = `rgb(${r},${g},${b})`;
     }
     // Film grain texture, made once.
@@ -381,8 +396,11 @@
   function frame(now) {
     requestAnimationFrame(frame);
     const W = window.innerWidth, H = window.innerHeight;
-    const t = (now - startTime) / 1000;
-    const motion = calib && !calib.done ? 0 : reduceMotion ? 0.2 : 1;   // hold still during set-up
+    const dt = lastNow === null ? 1 / 60 : Math.min((now - lastNow) / 1000, 0.05);
+    lastNow = now;
+    if (!paused && !document.hidden && !reduceMotion) elapsed += dt;
+    const t = reduceMotion ? 20 : elapsed;
+    const motion = calib || paused || reduceMotion ? 0 : 0.55;   // hold still during set-up
     const dark = theme === "dark";
     const S = stage;
 
@@ -395,9 +413,9 @@
     if (!cells.length) { ctx.restore(); return; }
 
     // Smooth mouse: glide toward the pointer, fade in/out.
-    mouse.sx += (mouse.x - mouse.sx) * 0.14;
-    mouse.sy += (mouse.y - mouse.sy) * 0.14;
-    mouse.presence += ((mouse.active ? 1 : 0) - mouse.presence) * 0.06;
+    mouse.sx += (mouse.x - mouse.sx) * (1 - Math.exp(-9 * dt));
+    mouse.sy += (mouse.y - mouse.sy) * (1 - Math.exp(-9 * dt));
+    mouse.presence += ((mouse.active ? 1 : 0) - mouse.presence) * (1 - Math.exp(-4 * dt));
 
     drawBackdrop(t, motion, dark);
 
@@ -405,12 +423,13 @@
     // then keeps a slow drift and gentle push-in.
     const face = settings.face || { x: 0.5, y: 0.35 };
     const eyeY = eyes.length ? eyes[0].cy / rows : face.y;
-    const intro = easeOut(t / (REVEAL_SECONDS + 1.6));
+    const intro = calib || paused || reduceMotion ? 1 : easeOut(t / (REVEAL_SECONDS + 1.6));
     const fx = offsetX + face.x * cols * cellW;
     const fy = offsetY + (eyeY + (face.y - eyeY) * intro) * rows * cellH;
-    const zoom = Number(document.getElementById("zoom").value) * (1 + (1 - intro) * 0.9 * motion) *
-                 (1 + motion * 0.05 * smooth(REVEAL_SECONDS, REVEAL_SECONDS + 5, t) * (0.5 - 0.5 * Math.cos(t * 0.14)));
-    const driftX = Math.sin(t * 0.21) * 8 * motion, driftY = Math.cos(t * 0.17) * 5 * motion;
+    const zoom = Number(document.getElementById("zoom").value) * (1 + (1 - intro) * 0.18 * motion) *
+                 (1 + motion * 0.008 * smooth(REVEAL_SECONDS, REVEAL_SECONDS + 5, t) * (0.5 - 0.5 * Math.cos(t * 0.14)));
+    const driftX = pan.x + Math.sin(t * 0.21) * 2 * motion, driftY = pan.y + Math.cos(t * 0.17) * 1.5 * motion;
+    camera = { fx, fy, zoom, dx: driftX, dy: driftY };
     const breathe = Math.sin(t * 1.25) * motion;  // ~12 breaths a minute
     ctx.save();
     ctx.translate(fx + driftX, fy + driftY);
@@ -419,10 +438,11 @@
 
     // Retain a softly visible copy of the actual photo beneath the characters.
     // This preserves facial shapes and original colour even on busy photos.
-    const clarity = Number(document.getElementById("clarity").value) / 100;
+    const original = control("view").value === "original";
+    const clarity = original || calib ? 1 : value("clarity") / 100;
     if (image && clarity > 0) {
       ctx.save();
-      ctx.globalAlpha = clarity;
+      ctx.globalAlpha = clarity * (calib || original ? 1 : smooth(0, 2, t));
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(image, offsetX, offsetY, cols * cellW, rows * cellH);
@@ -449,22 +469,25 @@
     const wanderX = Math.sin(t * 0.4) * 0.4, wanderY = Math.sin(t * 0.3) * 0.2;
     const targetX = wanderX + (clamp((mx - eyeMidX) / 300, -1, 1) - wanderX) * pres;
     const targetY = wanderY + (clamp((my - eyeMidY) / 300, -1, 1) - wanderY) * pres;
-    gaze.x += (targetX - gaze.x) * 0.08; gaze.y += (targetY - gaze.y) * 0.08;
-    const blink = blinkAmount(t);
+    gaze.x += (targetX - gaze.x) * (1 - Math.exp(-5 * dt)); gaze.y += (targetY - gaze.y) * (1 - Math.exp(-5 * dt));
+    const blink = motion ? blinkAmount(t) : 0;
     const wind = settings.wind || { x: 1, y: 0 };
     const chestX = offsetX + cols * cellW * 0.5;
 
     for (let i = ripples.length - 1; i >= 0; i--) if (t - ripples[i].t > 2.5) ripples.splice(i, 1);
-    const rippleWorld = ripples.map((rp) => { const [x, y] = toWorld(rp.x, rp.y); return { x, y, age: t - rp.t }; });
+    const rippleWorld = (motion ? ripples : []).map((rp) => { const [x, y] = toWorld(rp.x, rp.y); return { x, y, age: t - rp.t }; });
 
-    ctx.font = `bold ${cellH * 1.1}px ${FONT}`;
+    // Fit actual glyph metrics inside the cell: no overlapping neighbours.
+    ctx.font = `bold 100px ${FONT}`;
+    const glyphRatio = ctx.measureText("M").width / 100;
+    ctx.font = `bold ${Math.min(cellH, cellW / glyphRatio)}px ${FONT}`;
     ctx.textBaseline = "top";
     let lastStyle = "";
     const glowing = [];   // characters to re-draw with a light overlay
 
-    for (const cell of cells) {
+    for (const cell of (original || calib ? [] : cells)) {
       // Reveal: characters scramble, then settle into place.
-      const p = (t - cell.delay) / 0.7;
+      const p = paused || reduceMotion ? 1 : (t - cell.delay) / 0.7;
       if (p <= 0) continue;
       let ch = cell.ch, color = cell.color, alpha = cell.fade;
       if (p < 1) {
@@ -542,7 +565,7 @@
       }
 
       // Shimmer: a few random characters twinkle each moment.
-      if (p >= 1 && hash(cell.c, cell.r, Math.floor(t * 4)) > 0.996) glow = Math.max(glow, 0.6);
+      if (motion && p >= 1 && hash(cell.c, cell.r, Math.floor(t * 4)) > 0.996) glow = Math.max(glow, 0.6);
 
       if (ch === " ") continue;
       if (color + alpha !== lastStyle) {
@@ -584,8 +607,10 @@
     }
     ctx.restore();
 
-    if (dark) drawBloom(W, H);
-    drawLens(t, dark);
+    if (!original && !calib) {
+      if (dark && value("glow") > 0) drawBloom(W, H);
+      drawLens(t, dark);
+    }
     ctx.restore();
   }
 
@@ -634,7 +659,7 @@
     bctx.drawImage(canvas, 0, 0, bloom.width, bloom.height);
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
-    ctx.globalAlpha = 0.6;
+    ctx.globalAlpha = value("glow") / 100;
     ctx.filter = "blur(5px)";
     ctx.drawImage(bloom, 0, 0, W, H);
     ctx.restore();
@@ -649,7 +674,7 @@
     ctx.fillStyle = vig;
     ctx.fillRect(S.x, S.y, S.w, S.h);
 
-    if (grain) {
+    if (grain && !reduceMotion && !paused && value("glow") > 0) {
       ctx.save();
       ctx.globalAlpha = dark ? 0.02 : 0.03;
       ctx.globalCompositeOperation = "overlay";
@@ -659,7 +684,7 @@
       ctx.restore();
     }
 
-    const fadeIn = 1 - smooth(0, 1.2, t);
+    const fadeIn = paused || reduceMotion ? 0 : 1 - smooth(0, 1.2, t);
     if (fadeIn > 0) { ctx.fillStyle = `rgba(0,0,0,${fadeIn})`; ctx.fillRect(S.x, S.y, S.w, S.h); }
   }
 
@@ -670,14 +695,21 @@
     img.onload = () => {
       if (sequence !== loadSequence) return;
       if (img.naturalWidth * img.naturalHeight > 40000000) { showToast("Image is too large. Please use one under 40 megapixels."); return; }
+      const previous = { image, settings };
       image = img;
-      calib = null;
+      calib = null; pan.x = pan.y = 0; ripples.length = 0;
+      control("view").value = "ascii";
       document.getElementById("zoom").value = "1";
       if (welcome) welcome.hidden = true;
-      showToast("Photo ready. Tap <b>Set eyes</b> to add blinking and eye tracking.");
+      showToast("Photo ready. Upload the original photo, not an ASCII screenshot. Use Zoom and drag to frame the face.");
       if (newSettings) settings = newSettings;
-      startTime = performance.now();
-      build();
+      elapsed = 0; lastNow = null;
+      try { build(); } catch (_) {
+        image = previous.image; settings = previous.settings;
+        if (image) { try { build(); } catch (_) { cells = []; } }
+        else { cells = []; welcome.hidden = false; }
+        showToast("This photo could not be processed. Try a smaller JPG, PNG or WebP.");
+      }
     };
     img.onerror = () => { if (sequence === loadSequence) showToast("Unable to open this image. Try a JPG, PNG or WebP file."); };
     img.src = src;
@@ -687,12 +719,17 @@
   // Nothing is uploaded anywhere: the photo is read and drawn right here on your computer.
   const welcome = document.getElementById("welcome");
   const toast = document.getElementById("toast");
-  const showToast = (html) => { toast.innerHTML = html; toast.hidden = !html; };
+  let toastTimer;
+  const showToast = (html) => {
+    clearTimeout(toastTimer); toast.innerHTML = html; toast.hidden = !html;
+    if (html && !calib) toastTimer = setTimeout(() => { toast.hidden = true; }, 7000);
+  };
 
   function loadFile(file) {
-    if (!file || !file.type.startsWith("image/")) { showToast("Please choose an image file."); return; }
+    if (!file || !["image/jpeg", "image/png", "image/webp"].includes(file.type)) { showToast("Please choose a JPG, PNG or WebP image."); return; }
     if (file.size > 15 * 1024 * 1024) { showToast("Please choose an image smaller than 15 MB."); return; }
     const sequence = ++loadSequence;
+    showToast("Opening photo…");
     const reader = new FileReader();
     reader.onload = () => {
       if (sequence !== loadSequence) return;
@@ -704,7 +741,7 @@
     reader.readAsDataURL(file);
   }
   window.addEventListener("dragover", (e) => e.preventDefault());
-  window.addEventListener("drop", (e) => { e.preventDefault(); loadFile(e.dataTransfer.files[0]); });
+  window.addEventListener("drop", (e) => { e.preventDefault(); loadFile(e.dataTransfer?.files?.[0]); });
   const picker = document.getElementById("picker");
   if (picker) picker.addEventListener("change", () => { loadFile(picker.files[0]); picker.value = ""; });
 
@@ -716,16 +753,12 @@
   function startCalib() {
     if (!image) { showToast("Choose a photo first."); return; }
     calib = { pts: [] };
-    startTime = performance.now() - 60000;   // skip the intro so the camera stands still
+    control("zoom").value = "1"; pan.x = pan.y = 0;
     showToast(`Set-up 1/3: click ${CALIB_STEPS[0]}. <i>(Esc to cancel)</i>`);
   }
   function calibClick(x, y) {
     // The camera is still during set-up, so screen → photo is a simple mapping.
-    const z = Number(document.getElementById("zoom").value);
-    const face = settings.face || { x: 0.5, y: 0.35 };
-    const fx = offsetX + face.x * cols * cellW, fy = offsetY + face.y * rows * cellH;
-    const px = (fx + (x - fx) / z - offsetX) / (cols * cellW);
-    const py = (fy + (y - fy) / z - offsetY) / (rows * cellH);
+    const [px, py] = toPhoto(x, y);
     if (px < 0 || px > 1 || py < 0 || py > 1) { showToast("Tap on the photo to set the eyes and chin."); return; }
     calib.pts.push([px, py]);
     const n = calib.pts.length;
@@ -740,13 +773,8 @@
     settings = Object.assign({}, settings, { eyes: eyesSet, face: faceSet });
     calib = null;
     build();
-    const code = `eyes: [\n    ${JSON.stringify(eyesSet[0])},\n    ${JSON.stringify(eyesSet[1])}\n  ],\n  face: ${JSON.stringify(faceSet)},`
-      .replace(/"(\w+)":/g, "$1: ").replace(/,(?=\w)/g, ", ");
-    if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
-    showToast(`Done! Blinking and eye-tracking are on. To keep these, paste into the settings in
-      <b>my-portrait.js</b> (or portrait.js), replacing the eyes/face lines:<pre>${code}</pre>
-      <i>Press D to check the green shapes. Click anywhere to close.</i>`);
-    calib = { done: true };
+    showToast("Eyes set. Blinking and eye tracking are ready.");
+
   }
 
   // ---------- Interaction ----------
@@ -754,29 +782,55 @@
     if (!mouse.active && mouse.presence < 0.05) { mouse.sx = x; mouse.sy = y; }  // no swoop in from far away
     mouse.x = x; mouse.y = y; mouse.active = true;
   };
-  window.addEventListener("pointermove", (e) => setMouse(e.clientX, e.clientY));
+  window.addEventListener("pointermove", (e) => {
+    if (e.target.closest?.("#toolbar, #welcome")) { mouse.active = false; return; }
+    if (dragging) { pan.x += e.clientX - dragging.x; pan.y += e.clientY - dragging.y; dragging = { x: e.clientX, y: e.clientY }; }
+    setMouse(e.clientX, e.clientY);
+  });
+  for (const event of ["pointerup", "pointercancel"]) window.addEventListener(event, e => {
+    dragging = null;
+    if (e.pointerType !== "mouse") mouse.active = false;
+  });
   document.addEventListener("pointerleave", () => { mouse.active = false; });
-  window.addEventListener("blur", () => { mouse.active = false; });
+  window.addEventListener("blur", () => { mouse.active = false; dragging = null; });
   window.addEventListener("pointerdown", (e) => {
     if (e.target.closest && e.target.closest("#welcome, #toast pre, #toolbar")) return;
     if (calib && calib.done) { calib = null; showToast(""); return; }
     if (calib) { calibClick(e.clientX, e.clientY); return; }
     setMouse(e.clientX, e.clientY);
-    ripples.push({ x: e.clientX, y: e.clientY, t: (performance.now() - startTime) / 1000 });
+    if (value("zoom") > 1 && !calib) { dragging = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); }
+    if (!reduceMotion && !paused) ripples.push({ x: e.clientX, y: e.clientY, t: elapsed });
+    if (ripples.length > 6) ripples.shift();
   });
   window.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.target?.matches?.("input, select, textarea")) return;
     const k = e.key.toLowerCase();
     if (k === "t") { theme = theme === "dark" ? "paper" : "dark"; try { localStorage.setItem("ascii-theme", theme); } catch (_) {} applyTheme(); }
     if (k === "s") {   // save the current frame
       if (!image) { showToast("Choose a photo before saving."); return; }
+      // Export the visible photograph bounds, not a phone-shaped empty backdrop.
       const dpr = canvas.width / window.innerWidth;
-      const out = document.createElement("canvas");
-      out.width = Math.round(stage.w * dpr); out.height = Math.round(stage.h * dpr);
-      out.getContext("2d").drawImage(canvas, stage.x * dpr, stage.y * dpr, out.width, out.height, 0, 0, out.width, out.height);
-      const a = document.createElement("a");
-      a.download = "animated-ascii-portrait.png"; a.href = out.toDataURL("image/png"); a.click();
+      const left = camera.fx + (offsetX - camera.fx) * camera.zoom + camera.dx;
+      const top = camera.fy + (offsetY - camera.fy) * camera.zoom + camera.dy;
+      const x = Math.max(stage.x, left), y = Math.max(stage.y, top);
+      const width = Math.min(stage.x + stage.w, left + cols * cellW * camera.zoom) - x;
+      const height = Math.min(stage.y + stage.h, top + rows * cellH * camera.zoom) - y;
+      if (width < 1 || height < 1) { showToast("Photo is outside the frame. Choose Fit photo first."); return; }
+      try {
+        const out = document.createElement("canvas");
+        out.width = Math.max(1, Math.round(width * dpr)); out.height = Math.max(1, Math.round(height * dpr));
+        out.getContext("2d").drawImage(canvas, x * dpr, y * dpr, width * dpr, height * dpr, 0, 0, out.width, out.height);
+        out.toBlob(blob => {
+          if (!blob) { showToast("Export failed. Try a smaller image."); return; }
+          const url = URL.createObjectURL(blob), a = document.createElement("a");
+          a.download = "animated-ascii-portrait.png"; a.href = url; a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+          showToast("PNG saved. Your photo stays on this device.");
+        }, "image/png");
+      } catch (_) { showToast("Could not export. Try a smaller photo or another browser."); }
+
     }
-    if (k === "r") startTime = performance.now();
+    if (k === "r") { elapsed = 0; ripples.length = 0; paused = false; control("pause").textContent = "Pause"; }
     if (k === "d") debug = !debug;
     if (k === "c") startCalib();
     if (k === "escape" && calib) { calib = null; showToast(""); }
@@ -788,6 +842,13 @@
   document.querySelectorAll("[data-action]").forEach(button => button.addEventListener("click", () => {
     window.dispatchEvent(new KeyboardEvent("keydown", {key: button.dataset.action}));
   }));
+  control("pause").addEventListener("click", () => { paused = !paused; control("pause").textContent = paused ? "Resume" : "Pause"; });
+  control("fit").addEventListener("click", () => { control("zoom").value = "1"; pan.x = pan.y = 0; });
+  control("detail").addEventListener("change", build);
+  control("remove-bg").addEventListener("change", build);
+  control("exposure").addEventListener("input", applyTheme);
+  control("zoom").addEventListener("input", () => { if (value("zoom") === 1) pan.x = pan.y = 0; });
+  control("more").addEventListener("toggle", () => { if (image) build(); });
   build();   // size the canvas right away, even before a photo is chosen
   if (window.PORTRAIT_SRC) load(window.PORTRAIT_SRC);
   else if (welcome) welcome.hidden = false;   // no photo yet: show the "choose a photo" screen

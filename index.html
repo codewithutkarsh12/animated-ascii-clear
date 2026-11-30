@@ -2,35 +2,49 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Animated ASCII Portrait</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="description" content="Create detailed, animated colour ASCII portraits in your browser. No account, upload server or paid API." />
+  <title>ASCII Portrait Studio</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <canvas id="portrait" aria-label="An animated portrait drawn with ASCII characters"></canvas>
-
-  <!-- Shown only when no photo is embedded yet -->
-  <div id="welcome" hidden>
-    <h1>Animated ASCII Portrait</h1>
-    <p>Turn any photo into a living, breathing portrait made of characters.<br />
-       Your photo stays on your computer: nothing is uploaded.</p>
-    <label class="button">Choose a photo<input id="picker" type="file" accept="image/*" hidden /></label>
-    <p class="small">Use a clear, close-up portrait for the best detail.<br />JPG, PNG or WebP · up to 15 MB</p>
-  </div>
-
-  <div id="toast" hidden role="status"></div>
+  <canvas id="portrait" aria-label="ASCII portrait preview. Use the controls to change the photo and effect."></canvas>
+  <section id="welcome" hidden>
+    <div class="eyebrow">YOUR PHOTO. MADE OF CHARACTERS.</div>
+    <h1>ASCII Portrait Studio</h1>
+    <p>Give your portrait a little life.<br />Fine colour characters, gentle motion, and ripples at your fingertips.</p>
+    <label class="button" for="picker">Choose a photo</label>
+    <p class="small">Start with an original, well-lit head-and-shoulders photo.<br />An existing ASCII screenshot cannot restore lost facial detail.<br />JPG, PNG or WebP · up to 15 MB · processed on this device</p>
+  </section>
+  <input id="picker" type="file" accept="image/jpeg,image/png,image/webp" hidden />
+  <div id="toast" hidden role="status" aria-live="polite"></div>
   <nav id="toolbar" aria-label="Portrait controls">
-    <button id="change-photo" type="button">Change photo</button>
-    <button data-action="c" type="button">Set eyes</button>
-    <button data-action="r" type="button">Replay</button>
-    <button data-action="t" type="button">Theme</button>
-    <label class="zoom-control">Clarity <input id="clarity" type="range" min="0" max="100" step="5" value="55" aria-label="Original image visibility" /></label>
-    <label class="zoom-control">Zoom <input id="zoom" type="range" min="1" max="2.5" step="0.05" value="1" aria-label="Portrait zoom" /></label>
-    <button data-action="s" type="button">Save PNG</button>
+    <div class="main-controls">
+      <button id="change-photo" type="button" class="primary">Choose photo</button>
+      <label>View <select id="view"><option value="ascii">Colour ASCII</option><option value="original">Original photo</option></select></label>
+      <button id="pause" type="button">Pause</button>
+      <button data-action="s" type="button">Save PNG</button>
+    </div>
+    <details id="more">
+      <summary>Adjust effect &amp; framing</summary>
+      <div class="settings">
+        <label>Detail <select id="detail"><option value="140">Light</option><option value="220" selected>Fine</option><option value="320">Ultra</option></select></label>
+        <label>Brightness <input id="exposure" type="range" min="0.6" max="2" step="0.05" value="1.2" /></label>
+        <label>Photo blend <input id="clarity" type="range" min="0" max="100" step="5" value="0" title="0 is pure ASCII. Increase to mix in the original photo." /></label>
+        <label>Glow <input id="glow" type="range" min="0" max="40" step="5" value="0" /></label>
+        <label>Zoom <input id="zoom" type="range" min="1" max="4" step="0.05" value="1" /></label>
+        <label><input id="remove-bg" type="checkbox" /> Remove white background</label>
+      </div>
+      <div class="secondary-controls">
+        <button id="fit" type="button">Fit photo</button>
+        <button data-action="c" type="button">Set eyes</button>
+        <button data-action="r" type="button">Replay</button>
+        <button data-action="t" type="button">Theme</button>
+      </div>
+      <p class="hint">Zoom, then drag to frame the face. Set eyes enables blinking. Photo blend adds the original photo; leave at zero for pure ASCII.</p>
+    </details>
   </nav>
-
   <script src="portrait.js"></script>
-
   <script src="animated-ascii.js"></script>
 </body>
 </html>
