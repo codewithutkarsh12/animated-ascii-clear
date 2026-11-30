@@ -55,3 +55,6 @@ body[data-theme="paper"] { background: #f2f2f2; }
 #toolbar button:focus-visible { outline: 2px solid #c8f176; }
 #welcome { padding: 75px 18px 25px; }
 #toast { bottom: max(20px, env(safe-area-inset-bottom)); }
+
+.zoom-control { display:flex; align-items:center; gap:6px; color:#eee; font:12px system-ui; white-space:nowrap; }
+.zoom-control input { width:80px; accent-color:#c8f176; }
