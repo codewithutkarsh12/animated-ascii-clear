@@ -15,7 +15,7 @@
     <p>Turn any photo into a living, breathing portrait made of characters.<br />
        Your photo stays on your computer: nothing is uploaded.</p>
     <label class="button">Choose a photo<input id="picker" type="file" accept="image/*" hidden /></label>
-    <p class="small">or drop one anywhere on this page</p>
+    <p class="small">Use a clear, close-up portrait for the best detail.<br />JPG, PNG or WebP · up to 15 MB</p>
   </div>
 
   <div id="toast" hidden role="status"></div>
@@ -24,6 +24,7 @@
     <button data-action="c" type="button">Set eyes</button>
     <button data-action="r" type="button">Replay</button>
     <button data-action="t" type="button">Theme</button>
+    <label class="zoom-control">Zoom <input id="zoom" type="range" min="1" max="2.5" step="0.05" value="1" aria-label="Portrait zoom" /></label>
     <button data-action="s" type="button">Save PNG</button>
   </nav>
 
