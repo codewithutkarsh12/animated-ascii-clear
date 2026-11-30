@@ -417,6 +417,18 @@
     ctx.scale(zoom, zoom);
     ctx.translate(-fx, -fy);
 
+    // Retain a softly visible copy of the actual photo beneath the characters.
+    // This preserves facial shapes and original colour even on busy photos.
+    const clarity = Number(document.getElementById("clarity").value) / 100;
+    if (image && clarity > 0) {
+      ctx.save();
+      ctx.globalAlpha = clarity;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(image, offsetX, offsetY, cols * cellW, rows * cellH);
+      ctx.restore();
+    }
+
     // Screen → portrait space (so the cursor lines up even while zoomed).
     const toWorld = (sx, sy) => [(sx - fx - driftX) / zoom + fx, (sy - fy - driftY) / zoom + fy];
     const [mx, my] = toWorld(mouse.sx, mouse.sy);
